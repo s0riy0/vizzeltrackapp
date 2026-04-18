@@ -1,0 +1,81 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
+if (flutterVersionCode == null) {
+    flutterVersionCode = '1'
+}
+
+def flutterVersionName = localProperties.getProperty('flutter.versionName')
+if (flutterVersionName == null) {
+    flutterVersionName = '1.0'
+}
+
+android {
+    namespace "com.example.assetcouting"
+    compileSdk flutter.compileSdkVersion
+    ndkVersion flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    kotlinOptions {
+        jvmTarget = '1.8'
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        // ต้องตรงกับใน AndroidManifest และ MainActivity
+        applicationId "com.example.assetcouting"
+        
+        // ✅ แก้ไข: เปลี่ยนเป็น 21 เพื่อให้รองรับ library กล้อง (Camera) และ Permission
+        minSdkVersion flutter.minSdkVersion 
+        
+        targetSdk flutter.targetSdkVersion
+        versionCode flutterVersionCode.toInteger()
+        versionName flutterVersionName
+        
+        // ✅ คงไว้: บังคับ 32-bit เพื่อให้รองรับ SDK ของเครื่อง Handheld (UROVO/Chainway)
+        ndk {
+            abiFilters 'armeabi-v7a'
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.debug
+            
+            // 🌟 เพิ่ม 2 บรรทัดนี้เพื่อป้องกันระบบ Android แอบลบโค้ดของหัวอ่าน RFID ตอนทำ APK
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+}
+
+flutter {
+    source '../..'
+}
+
+dependencies {
+    // ✅ คงไว้: กำหนดเวอร์ชัน Kotlin ให้ชัดเจน เพื่อแก้ปัญหาแย่งเวอร์ชันกัน
+    implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.20"
+    
+    // ✅ คงไว้: โหลดไฟล์ .jar/.aar จากโฟลเดอร์ libs (สำหรับ SDK RFID)
+    implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
+}
