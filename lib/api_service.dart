@@ -3,11 +3,11 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-import 'main.dart'; 
-import 'checking_full_system.dart'; 
+import 'main.dart';
+import 'checking_full_system.dart';
 
 class ApiService {
-  static String baseUrl = 'https://api-dev.vizzeltrack.com'; 
+  static String baseUrl = 'https://api-dev.vizzeltrack.com';
   static const Duration _timeout = Duration(seconds: 15);
 
   static Map<String, String> get _headers => {
@@ -17,19 +17,21 @@ class ApiService {
       };
 
   // ---------------------------------------------------------------------------
-  // AUTH & USER 
+  // AUTH & USER
   // ---------------------------------------------------------------------------
-  
+
   static Future<http.Response> login(String email, String password) async {
     final url = Uri.parse('$baseUrl/auth/login');
-    return await http.post(
-      url,
-      headers: {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-      },
-      body: jsonEncode({"email": email, "password": password}),
-    ).timeout(_timeout);
+    return await http
+        .post(
+          url,
+          headers: {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+          },
+          body: jsonEncode({"email": email, "password": password}),
+        )
+        .timeout(_timeout);
   }
 
   static Future<http.Response> getMe() async {
@@ -49,11 +51,13 @@ class ApiService {
 
   static Future<http.Response> switchOrganization(int orgId) async {
     final url = Uri.parse('$baseUrl/auth/switch-organization');
-    return await http.post(
-      url,
-      headers: _headers,
-      body: jsonEncode({"organizationID": orgId}),
-    ).timeout(_timeout);
+    return await http
+        .post(
+          url,
+          headers: _headers,
+          body: jsonEncode({"organizationID": orgId}),
+        )
+        .timeout(_timeout);
   }
 
   static Future<http.Response> getUsers(String orgId) async {
@@ -65,13 +69,27 @@ class ApiService {
   // ASSET MANAGEMENT
   // ---------------------------------------------------------------------------
 
-  static Future<http.Response> getAssetsByOrg(String orgId, int page, int limit, {bool? hasRfid, String? search}) async {
-    String query = "";
-    if (hasRfid != null) query += "?hasRfid=$hasRfid";
-    if (search != null && search.isNotEmpty) {
-      query += query.isEmpty ? "?search=$search" : "&search=$search";
-    }
-    final url = Uri.parse('$baseUrl/asset/get/$orgId/$page/$limit$query');
+  static Future<http.Response> getAssetsByOrg(
+    String orgId,
+    int page,
+    int limit, {
+    bool? hasRfid,
+    String? search,
+    String? buildingId,
+    String? roomId,
+  }) async {
+    List<String> queryParams = [];
+
+    if (hasRfid != null) queryParams.add("hasRfid=$hasRfid");
+    if (search != null && search.isNotEmpty) queryParams.add("search=$search");
+    if (buildingId != null && buildingId.isNotEmpty)
+      queryParams.add("buildingID=$buildingId");
+    if (roomId != null && roomId.isNotEmpty) queryParams.add("roomID=$roomId");
+
+    String queryString =
+        queryParams.isNotEmpty ? "?${queryParams.join('&')}" : "";
+    final url = Uri.parse('$baseUrl/asset/get/$orgId/$page/$limit$queryString');
+
     return await http.get(url, headers: _headers).timeout(_timeout);
   }
 
@@ -91,7 +109,9 @@ class ApiService {
   static Future<bool> linkRfidToAsset(int assetId, String rfid) async {
     final url = Uri.parse('$baseUrl/asset/rfid/$assetId/$rfid');
     try {
-      final res = await http.patch(url, headers: _headers, body: jsonEncode({})).timeout(_timeout);
+      final res = await http
+          .patch(url, headers: _headers, body: jsonEncode({}))
+          .timeout(_timeout);
       return res.statusCode == 200 || res.statusCode == 201;
     } catch (e) {
       return false;
@@ -101,11 +121,13 @@ class ApiService {
   static Future<bool> moveAssetRoom(String assetId, String roomId) async {
     final url = Uri.parse('$baseUrl/asset/room/move');
     try {
-      final res = await http.post(
-        url,
-        headers: _headers,
-        body: jsonEncode({"assetID": assetId, "roomID": roomId}),
-      ).timeout(_timeout);
+      final res = await http
+          .post(
+            url,
+            headers: _headers,
+            body: jsonEncode({"assetID": assetId, "roomID": roomId}),
+          )
+          .timeout(_timeout);
       return res.statusCode == 200 || res.statusCode == 201;
     } catch (_) {
       return false;
@@ -136,14 +158,15 @@ class ApiService {
     if (assetDetail != null) request.fields['assetDetail'] = assetDetail;
 
     if (imageFile != null) {
-      request.files.add(await http.MultipartFile.fromPath('images', imageFile.path));
+      request.files
+          .add(await http.MultipartFile.fromPath('images', imageFile.path));
     }
 
     return await request.send().timeout(_timeout);
   }
 
   // ---------------------------------------------------------------------------
-  // CHECKING SYSTEM 
+  // CHECKING SYSTEM
   // ---------------------------------------------------------------------------
 
   static Future<List<CheckJob>> getAllJobs(String orgId) async {
@@ -152,7 +175,9 @@ class ApiService {
       final res = await http.get(url, headers: _headers).timeout(_timeout);
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        List<dynamic> list = data is Map && data.containsKey('data') ? data['data'] : (data is List ? data : []);
+        List<dynamic> list = data is Map && data.containsKey('data')
+            ? data['data']
+            : (data is List ? data : []);
         return list.map((e) => CheckJob.fromJson(e)).toList();
       }
     } catch (e) {
@@ -167,7 +192,9 @@ class ApiService {
       final res = await http.get(url, headers: _headers).timeout(_timeout);
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body);
-        List<dynamic> list = data is Map && data.containsKey('data') ? data['data'] : (data is List ? data : []);
+        List<dynamic> list = data is Map && data.containsKey('data')
+            ? data['data']
+            : (data is List ? data : []);
         return list.map((e) => CheckAsset.fromJson(e)).toList();
       }
     } catch (e) {
@@ -176,10 +203,13 @@ class ApiService {
     return [];
   }
 
-  static Future<Map<String, dynamic>?> scanAssetOnJob(String rfid, String jobId) async {
+  static Future<Map<String, dynamic>?> scanAssetOnJob(
+      String rfid, String jobId) async {
     final url = Uri.parse('$baseUrl/checkJob/isCount/$rfid/$jobId');
     try {
-      final res = await http.patch(url, headers: _headers, body: jsonEncode({})).timeout(_timeout);
+      final res = await http
+          .patch(url, headers: _headers, body: jsonEncode({}))
+          .timeout(_timeout);
       if (res.statusCode == 200 || res.statusCode == 201) {
         return jsonDecode(res.body);
       }
@@ -192,7 +222,9 @@ class ApiService {
   static Future<bool> stopCheckJob(String jobId) async {
     final url = Uri.parse('$baseUrl/checkJob/stop/$jobId');
     try {
-      final res = await http.patch(url, headers: _headers, body: jsonEncode({})).timeout(_timeout);
+      final res = await http
+          .patch(url, headers: _headers, body: jsonEncode({}))
+          .timeout(_timeout);
       return res.statusCode == 200;
     } catch (e) {
       return false;
@@ -215,7 +247,9 @@ class ApiService {
   static Future<bool> addCheckNote(String checkId, String note) async {
     final url = Uri.parse('$baseUrl/checkJob/note/$checkId');
     try {
-      var res = await http.post(url, headers: _headers, body: jsonEncode({"note": note})).timeout(_timeout);
+      var res = await http
+          .post(url, headers: _headers, body: jsonEncode({"note": note}))
+          .timeout(_timeout);
       return res.statusCode == 200;
     } catch (_) {
       return false;
@@ -257,17 +291,26 @@ class ApiService {
   }
 
   static Future<List<Map<String, dynamic>>> getAllStatuses(String orgId) async {
-    final url = Uri.parse('$baseUrl/asset/status/get_all?organizationID=$orgId');
+    final url =
+        Uri.parse('$baseUrl/asset/status/get_all?organizationID=$orgId');
     try {
       final response = await http.get(url, headers: _headers).timeout(_timeout);
       if (response.statusCode == 200) {
         final data = jsonDecode(response.body);
-        List<dynamic> list = (data is Map && data.containsKey('data')) ? data['data'] : (data is List ? data : []);
-        return list.map((e) => {
-          "id": e['id'].toString(),
-          "name": e['status']?.toString() ?? e['name']?.toString() ?? "ไม่ระบุ",
-          "isLocked": e['isLocked'] == true || e['isLocked'] == 1 || e['isLocked'] == 'true'
-        }).toList();
+        List<dynamic> list = (data is Map && data.containsKey('data'))
+            ? data['data']
+            : (data is List ? data : []);
+        return list
+            .map((e) => {
+                  "id": e['id'].toString(),
+                  "name": e['status']?.toString() ??
+                      e['name']?.toString() ??
+                      "ไม่ระบุ",
+                  "isLocked": e['isLocked'] == true ||
+                      e['isLocked'] == 1 ||
+                      e['isLocked'] == 'true'
+                })
+            .toList();
       }
     } catch (e) {
       debugPrint("GetStatuses Error: $e");
