@@ -3,14 +3,15 @@ import 'package:flutter/services.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'api_service.dart';
+import '../api_service.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:mobile_scanner/mobile_scanner.dart';
 
-import 'main.dart';
-import 'checking_full_system.dart';
+import '../main.dart';
+import 'checking.dart';
 
 class RegisterPage extends StatefulWidget {
   const RegisterPage({super.key});
@@ -31,6 +32,9 @@ class _RegisterPageState extends State<RegisterPage>
 
   final FocusNode _dialogHiddenFocusNode = FocusNode();
   final TextEditingController _dialogHiddenController = TextEditingController();
+
+  // 🔍 ตัวแปรสำหรับ Filter ตามเลขครุภัณฑ์
+  String? _selectedAssetNumber;
 
   bool _isLoading = false;
   bool _isUploading = false;
@@ -67,13 +71,6 @@ class _RegisterPageState extends State<RegisterPage>
   int? _rfidKeyId;
   int? _barcodeKeyId;
 
-  // ตัวแปรสำหรับระบบตัวกรอง (Filter)
-  List<Building> _buildings = [];
-  List<Room> _rooms = [];
-  String? _selectedFilterBuildingId;
-  List<String> _selectedFilterRoomIds = [];
-  bool _isLoadingRooms = false;
-
   @override
   void initState() {
     super.initState();
@@ -88,7 +85,6 @@ class _RegisterPageState extends State<RegisterPage>
 
     if (_orgId.isNotEmpty && _orgId != "0") {
       _fetchAllAssets(isRefresh: true);
-      _fetchBuildings(); // โหลดข้อมูลตึกสำหรับ Filter
     }
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -119,24 +115,22 @@ class _RegisterPageState extends State<RegisterPage>
     }
   }
 
-  Future<void> _fetchBuildings() async {
-    try {
-      final b = await ApiService.getBuildings(_orgId);
-      if (mounted) setState(() => _buildings = b);
-    } catch (_) {}
-  }
-
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(_handleHardwareKeys);
     _uhfSubscription?.cancel();
+
+    // --- เคลียร์ Listener คืนให้ระบบ ---
+    platform.setMethodCallHandler(null);
+
     _noteController.dispose();
     _noteFocusNode.dispose();
     _hiddenFocusNode.dispose();
     _hiddenController.dispose();
     _dialogHiddenFocusNode.dispose();
     _dialogHiddenController.dispose();
+    // _filterSearchController ถูกเปลี่ยนเป็น state variables แล้ว
     _scrollController.removeListener(_scrollListener);
     _scrollController.dispose();
     super.dispose();
@@ -160,10 +154,7 @@ class _RegisterPageState extends State<RegisterPage>
     }
 
     bool isRfidTrigger =
-        (_rfidKeyId != null && event.logicalKey.keyId == _rfidKeyId) ||
-            event.logicalKey.keyLabel == "Scan" ||
-            event.logicalKey.keyId == 49 ||
-            event.logicalKey.keyId == 135;
+        (_rfidKeyId != null && event.logicalKey.keyId == _rfidKeyId);
 
     bool isBarcodeTrigger =
         (_barcodeKeyId != null && event.logicalKey.keyId == _barcodeKeyId);
@@ -284,8 +275,14 @@ class _RegisterPageState extends State<RegisterPage>
     }
 
     try {
-      final response =
-          await ApiService.getAssetsByOrg(_orgId, _currentPage, _limit);
+      // แนบพารามิเตอร์ building / room filter ไปใน API
+      final response = await ApiService.getAssetsByOrg(
+        _orgId,
+        _currentPage,
+        _limit,
+        hasRfid: false, // เอาเฉพาะที่รอลงทะเบียน
+        search: _selectedAssetNumber,
+      );
 
       if (response.statusCode == 200) {
         final json = jsonDecode(response.body);
@@ -313,13 +310,6 @@ class _RegisterPageState extends State<RegisterPage>
               newItem['assetDetail'] ??
               newItem['note'] ??
               "";
-
-          // เก็บ ID ตึกและห้องไว้ใช้กรอง
-          newItem['buildingId'] =
-              (item['buildingID'] ?? item['buildingId'] ?? item['building_id'])
-                  ?.toString();
-          newItem['roomId'] =
-              (item['roomID'] ?? item['roomId'] ?? item['room_id'])?.toString();
 
           newItem['isRegistered'] = rfidStr.isNotEmpty &&
               rfidStr != "-" &&
@@ -360,24 +350,10 @@ class _RegisterPageState extends State<RegisterPage>
     setState(() {
       _displayAssets = _allAssets.where((asset) {
         bool alreadyRegistered = asset['isRegistered'] == true;
-
-        // ตัวกรองตึก
-        bool passBuilding = true;
-        if (_selectedFilterBuildingId != null) {
-          passBuilding = asset['buildingId'] == _selectedFilterBuildingId;
-        }
-
-        // ตัวกรองห้อง
-        bool passRoom = true;
-        if (_selectedFilterRoomIds.isNotEmpty) {
-          passRoom = _selectedFilterRoomIds.contains(asset['roomId']);
-        }
-
-        return !alreadyRegistered && passBuilding && passRoom;
+        return !alreadyRegistered;
       }).toList();
     });
 
-    // ถ้ากรองแล้วของเหลือน้อย ให้โหลดหน้าถัดไปมาเพิ่มอัตโนมัติ
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_displayAssets.length < 10 &&
           _hasNextPage &&
@@ -391,6 +367,31 @@ class _RegisterPageState extends State<RegisterPage>
   void _initUHF() async {
     await Future.delayed(const Duration(milliseconds: 300));
     if (!mounted) return;
+
+    // --- เพิ่ม Listener ดักจับ Trigger จาก MethodChannel ---
+    platform.setMethodCallHandler((call) async {
+      if (!mounted) return;
+      // ให้ทำงานต่อเมื่ออยู่หน้า Register (isCurrent == true) หรือ Dialog เปิดอยู่ (_isScanningMode == true)
+      if (!_isScanningMode && ModalRoute.of(context)?.isCurrent != true) return;
+
+      switch (call.method) {
+        case 'onTriggerPressed':
+          try {
+            _uhfSubscription?.cancel();
+            _uhfSubscription = eventChannel
+                .receiveBroadcastStream()
+                .listen(_onUHFEvent, onError: (_) {});
+            await platform.invokeMethod('startScan');
+          } catch (_) {}
+          break;
+        case 'onTriggerReleased':
+          try {
+            await platform.invokeMethod('stopScan');
+          } catch (_) {}
+          break;
+      }
+    });
+    // ---------------------------------------------------
 
     try {
       _uhfSubscription?.cancel();
@@ -654,8 +655,143 @@ class _RegisterPageState extends State<RegisterPage>
     }
   }
 
+  // ── Filter ค้นหาเลขครุภัณฑ์ / ชื่อครุภัณฑ์ ──
+  void _showFilterBottomSheet() {
+    final searchCtrl = TextEditingController(text: _selectedAssetNumber ?? '');
+    final searchFocus = FocusNode();
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        // เปิด keyboard อัตโนมัติ
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => searchFocus.requestFocus());
+
+        return Padding(
+          padding: EdgeInsets.only(
+            left: 16.w,
+            right: 16.w,
+            top: 16.h,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16.h,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // ── หัว ──
+              Text("ค้นหาครุภัณฑ์",
+                  style:
+                      TextStyle(fontSize: 17.sp, fontWeight: FontWeight.bold)),
+              SizedBox(height: 4.h),
+              Text("ค้นหาจากเลขครุภัณฑ์หรือชื่อครุภัณฑ์",
+                  style: TextStyle(fontSize: 12.sp, color: Colors.grey[600])),
+              Divider(height: 20.h),
+
+              // ── ช่อง Search ──
+              TextField(
+                controller: searchCtrl,
+                focusNode: searchFocus,
+                textInputAction: TextInputAction.search,
+                decoration: InputDecoration(
+                  hintText: "เลขครุภัณฑ์ หรือ ชื่อครุภัณฑ์...",
+                  hintStyle: TextStyle(fontSize: 14.sp, color: Colors.grey),
+                  prefixIcon:
+                      const Icon(Icons.search, color: Color(0xFF007AFF)),
+                  suffixIcon: IconButton(
+                    icon: const Icon(Icons.clear, size: 18, color: Colors.grey),
+                    onPressed: () => searchCtrl.clear(),
+                  ),
+                  filled: true,
+                  fillColor: Colors.grey[100],
+                  contentPadding:
+                      EdgeInsets.symmetric(horizontal: 14.w, vertical: 12.h),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide:
+                        const BorderSide(color: Color(0xFF007AFF), width: 1.5),
+                  ),
+                ),
+                onSubmitted: (v) {
+                  final keyword = v.trim();
+                  setState(() {
+                    _selectedAssetNumber = keyword.isEmpty ? null : keyword;
+                  });
+                  Navigator.pop(ctx);
+                  _fetchAllAssets(isRefresh: true);
+                },
+              ),
+              SizedBox(height: 16.h),
+
+              // ── ปุ่ม ──
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        side: const BorderSide(color: Colors.red),
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        padding: EdgeInsets.symmetric(vertical: 14.h),
+                      ),
+                      onPressed: () {
+                        setState(() => _selectedAssetNumber = null);
+                        Navigator.pop(ctx);
+                        _fetchAllAssets(isRefresh: true);
+                      },
+                      child: Text("ล้างค่า",
+                          style: TextStyle(color: Colors.red, fontSize: 14.sp)),
+                    ),
+                  ),
+                  SizedBox(width: 12.w),
+                  Expanded(
+                    flex: 2,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF007AFF),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12)),
+                        elevation: 0,
+                        padding: EdgeInsets.symmetric(vertical: 14.h),
+                      ),
+                      onPressed: () {
+                        final keyword = searchCtrl.text.trim();
+                        setState(() {
+                          _selectedAssetNumber =
+                              keyword.isEmpty ? null : keyword;
+                        });
+                        Navigator.pop(ctx);
+                        _fetchAllAssets(isRefresh: true);
+                      },
+                      child: Text("ค้นหา",
+                          style: TextStyle(
+                              fontSize: 14.sp, fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    // ไอคอนตัวกรองจะเปลี่ยนเป็นสีเหลืองหากมีการพิมพ์คำค้นหาเอาไว้
+    bool isFilterActive =
+        _selectedAssetNumber != null && _selectedAssetNumber!.isNotEmpty;
+
     return GestureDetector(
       onTap: () {
         FocusScope.of(context).requestFocus(_hiddenFocusNode);
@@ -671,11 +807,9 @@ class _RegisterPageState extends State<RegisterPage>
               IconButton(
                 icon: Icon(
                   Icons.filter_list,
-                  color: _selectedFilterBuildingId != null
-                      ? Colors.yellowAccent
-                      : Colors.white,
+                  color: isFilterActive ? Colors.yellowAccent : Colors.white,
                 ),
-                tooltip: "ตัวกรองสถานที่",
+                tooltip: "ตัวกรองการค้นหา",
                 onPressed: _showFilterBottomSheet,
               ),
               IconButton(
@@ -685,7 +819,12 @@ class _RegisterPageState extends State<RegisterPage>
               ),
               IconButton(
                   icon: const Icon(Icons.refresh),
-                  onPressed: () => _fetchAllAssets(isRefresh: true))
+                  onPressed: () {
+                    setState(() {
+                      _selectedAssetNumber = null;
+                    });
+                    _fetchAllAssets(isRefresh: true);
+                  })
             ]),
         body: Stack(
           children: [
@@ -1178,163 +1317,6 @@ class _RegisterPageState extends State<RegisterPage>
       Text("แตะเพื่อถ่ายรูป", style: TextStyle(color: Colors.black87))
     ]);
   }
-
-  void _showFilterBottomSheet() {
-    showModalBottomSheet(
-        context: context,
-        isScrollControlled: true,
-        backgroundColor: Colors.white,
-        shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-        ),
-        builder: (context) {
-          return StatefulBuilder(builder: (context, setModalState) {
-            return Padding(
-                padding: EdgeInsets.only(
-                    bottom: MediaQuery.of(context).viewInsets.bottom,
-                    top: 20,
-                    left: 16,
-                    right: 16),
-                child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            const Text("กรองข้อมูลครุภัณฑ์",
-                                style: TextStyle(
-                                    fontSize: 18, fontWeight: FontWeight.bold)),
-                            TextButton(
-                              onPressed: () {
-                                // ล้างค่าตัวกรองทั้งหมด
-                                setModalState(() {
-                                  _selectedFilterBuildingId = null;
-                                  _selectedFilterRoomIds.clear();
-                                  _rooms.clear();
-                                });
-                                _filterDisplayAssets();
-                              },
-                              child: const Text("ล้างตัวกรอง",
-                                  style: TextStyle(color: Colors.red)),
-                            )
-                          ]),
-                      const SizedBox(height: 10),
-
-                      // ตัวกรองตึก
-                      const Text("เลือกอาคาร",
-                          style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 8),
-                      DropdownButtonFormField<String>(
-                        value: _selectedFilterBuildingId,
-                        decoration: InputDecoration(
-                          border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                        ),
-                        items: _buildings
-                            .map((b) => DropdownMenuItem(
-                                value: b.id, child: Text(b.name)))
-                            .toList(),
-                        hint: const Text("ทั้งหมด"),
-                        onChanged: (val) async {
-                          setModalState(() {
-                            _selectedFilterBuildingId = val;
-                            _selectedFilterRoomIds
-                                .clear(); // เปลี่ยนตึก ต้องล้างห้องเดิมทิ้ง
-                            _rooms.clear();
-                            _isLoadingRooms = true;
-                          });
-                          if (val != null) {
-                            var fetchedRooms = await ApiService.getRooms(val);
-                            setModalState(() {
-                              _rooms = fetchedRooms;
-                              _isLoadingRooms = false;
-                            });
-                          } else {
-                            setModalState(() => _isLoadingRooms = false);
-                          }
-                        },
-                      ),
-                      const SizedBox(height: 15),
-
-                      // ตัวกรองห้อง
-                      const Text("เลือกห้อง (เลือกได้หลายห้อง)",
-                          style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 5),
-                      if (_isLoadingRooms)
-                        const Center(
-                            child: Padding(
-                                padding: EdgeInsets.all(20),
-                                child: CircularProgressIndicator()))
-                      else if (_selectedFilterBuildingId == null)
-                        const Padding(
-                            padding: EdgeInsets.all(10),
-                            child: Text("กรุณาเลือกอาคารก่อน",
-                                style: TextStyle(color: Colors.grey)))
-                      else if (_rooms.isEmpty)
-                        const Padding(
-                            padding: EdgeInsets.all(10),
-                            child: Text("ไม่พบห้องในอาคารนี้",
-                                style: TextStyle(color: Colors.grey)))
-                      else
-                        ConstrainedBox(
-                          constraints: BoxConstraints(
-                              maxHeight: MediaQuery.of(context).size.height *
-                                  0.4), // กันไม่ให้รายชื่อห้องล้นหน้าจอ
-                          child: ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: _rooms.length,
-                            itemBuilder: (context, index) {
-                              final room = _rooms[index];
-                              final isSelected =
-                                  _selectedFilterRoomIds.contains(room.id);
-                              return CheckboxListTile(
-                                title: Text(room.name),
-                                value: isSelected,
-                                activeColor: const Color(0xFF007AFF),
-                                contentPadding: EdgeInsets.zero,
-                                controlAffinity:
-                                    ListTileControlAffinity.leading,
-                                onChanged: (bool? checked) {
-                                  setModalState(() {
-                                    if (checked == true) {
-                                      _selectedFilterRoomIds.add(room.id);
-                                    } else {
-                                      _selectedFilterRoomIds.remove(room.id);
-                                    }
-                                  });
-                                },
-                              );
-                            },
-                          ),
-                        ),
-
-                      const SizedBox(height: 20),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                              backgroundColor: const Color(0xFF007AFF),
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(vertical: 15),
-                              shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(10))),
-                          onPressed: () {
-                            Navigator.pop(context); // ปิด Bottom Sheet
-                            _filterDisplayAssets(); // ทำการกรอง
-                          },
-                          child: const Text("ตกลง",
-                              style: TextStyle(
-                                  fontSize: 16, fontWeight: FontWeight.bold)),
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                    ]));
-          });
-        });
-  }
 }
 
 class CustomCameraScreen extends StatefulWidget {
@@ -1443,5 +1425,46 @@ class CustomCameraScreenState extends State<CustomCameraScreen> {
                       child: const Icon(Icons.camera,
                           color: Colors.black, size: 50))))
         ]));
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CameraScannerScreen — สแกน Barcode / QR Code ด้วยกล้อง
+// (ใช้ร่วมกันโดย RegisterPage, CheckingJobDetailScreen)
+// ─────────────────────────────────────────────────────────────────────────────
+
+class CameraScannerScreen extends StatefulWidget {
+  const CameraScannerScreen({super.key});
+
+  @override
+  State<CameraScannerScreen> createState() => _CameraScannerScreenState();
+}
+
+class _CameraScannerScreenState extends State<CameraScannerScreen> {
+  bool _isScanned = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title:
+            Text("สแกนบาร์โค้ด / QR Code", style: TextStyle(fontSize: 18.sp)),
+        backgroundColor: const Color(0xFF007AFF),
+        foregroundColor: Colors.white,
+      ),
+      body: MobileScanner(
+        onDetect: (BarcodeCapture capture) {
+          if (_isScanned) return;
+          final List<Barcode> barcodes = capture.barcodes;
+          for (final barcode in barcodes) {
+            if (barcode.rawValue != null) {
+              setState(() => _isScanned = true);
+              Navigator.pop(context, barcode.rawValue);
+              break;
+            }
+          }
+        },
+      ),
+    );
   }
 }

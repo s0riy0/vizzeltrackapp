@@ -2,11 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
-import 'api_service.dart';
+import '../api_service.dart';
 
-import 'login.dart'; 
-import 'main.dart'; 
-import 'checking_full_system.dart'; 
+import 'login.dart';
+import '../main.dart';
 
 class ProfilePage extends StatefulWidget {
   const ProfilePage({super.key});
@@ -16,6 +15,11 @@ class ProfilePage extends StatefulWidget {
 }
 
 class _ProfilePageState extends State<ProfilePage> {
+  static const _uhfChannel =
+      MethodChannel('com.example.assetcouting/uhf');
+  static const _keyCaptureChannel =
+      MethodChannel('com.example.assetcouting/key_capture');
+
   bool _canSwitchOrg = false;
   bool _isLoadingSwitch = false;
 
@@ -38,74 +42,103 @@ class _ProfilePageState extends State<ProfilePage> {
   }
 
   Future<void> _setupHardwareKey(String keyPrefName, String title) async {
-    int? detectedKeyId;
-    final FocusNode dialogFocusNode = FocusNode();
+    // ValueNotifier ใช้อัปเดต dialog จากภายนอก StatefulBuilder
+    final detectedKey = ValueNotifier<int?>(null);
+
+    // เปิดโหมดจับปุ่มใน MainActivity
+    try {
+      await _uhfChannel.invokeMethod('startKeyCapture');
+    } catch (_) {}
+
+    // รับ keyCode จาก native เมื่อผู้ใช้กดปุ่ม
+    _keyCaptureChannel.setMethodCallHandler((MethodCall call) async {
+      if (call.method == 'onKeyCaptured') {
+        detectedKey.value = call.arguments as int?;
+      }
+    });
 
     await showDialog(
       context: context,
-      builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setDialogState) {
-            return KeyboardListener(
-              focusNode: dialogFocusNode..requestFocus(),
-              onKeyEvent: (KeyEvent event) {
-                if (event is KeyDownEvent) {
-                  setDialogState(() {
-                    detectedKeyId = event.logicalKey.keyId;
-                  });
-                }
-              },
-              child: AlertDialog(
-                title: Text("ตั้งค่า $title"),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text("กรุณากดปุ่มที่ด้ามจับหรือข้างเครื่อง\nเพื่อบันทึกการจดจำปุ่ม", textAlign: TextAlign.center),
-                    const SizedBox(height: 20),
-                    Container(
-                      padding: const EdgeInsets.all(16),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade200,
-                        borderRadius: BorderRadius.circular(8),
-                        border: Border.all(color: Colors.blue, width: 2),
-                      ),
-                      child: Text(
-                        detectedKeyId != null ? "Key ID: $detectedKeyId" : "รอการกดปุ่ม...",
-                        style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.bold,
-                            color: detectedKeyId != null ? Colors.blue : Colors.grey),
+      builder: (ctx) {
+        return ValueListenableBuilder<int?>(
+          valueListenable: detectedKey,
+          builder: (ctx, keyId, _) {
+            return AlertDialog(
+              title: Text("ตั้งค่า $title"),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text(
+                    "กรุณากดปุ่มที่ด้ามจับหรือข้างเครื่อง\nเพื่อบันทึกการจดจำปุ่ม",
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 20),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                      color: keyId != null
+                          ? Colors.blue.shade50
+                          : Colors.grey.shade200,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: keyId != null ? Colors.blue : Colors.grey,
+                        width: 2,
                       ),
                     ),
-                  ],
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(context),
-                    child: const Text("ยกเลิก", style: TextStyle(color: Colors.grey)),
-                  ),
-                  ElevatedButton(
-                    onPressed: detectedKeyId != null
-                        ? () async {
-                            final prefs = await SharedPreferences.getInstance();
-                            await prefs.setInt(keyPrefName, detectedKeyId!);
-                            _loadHardwareKeys(); 
-                            if (mounted) Navigator.pop(context);
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text('บันทึกปุ่ม $title สำเร็จ'), backgroundColor: Colors.green),
-                            );
-                          }
-                        : null,
-                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF007AFF), foregroundColor: Colors.white),
-                    child: const Text("บันทึก"),
+                    child: Text(
+                      keyId != null ? "Key ID: $keyId" : "รอการกดปุ่ม...",
+                      style: TextStyle(
+                        fontSize: 18,
+                        fontWeight: FontWeight.bold,
+                        color: keyId != null ? Colors.blue : Colors.grey,
+                      ),
+                    ),
                   ),
                 ],
               ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text("ยกเลิก",
+                      style: TextStyle(color: Colors.grey)),
+                ),
+                ElevatedButton(
+                  onPressed: keyId != null
+                      ? () async {
+                          final prefs =
+                              await SharedPreferences.getInstance();
+                          await prefs.setInt(keyPrefName, keyId);
+                          _loadHardwareKeys();
+                          if (mounted) {
+                            Navigator.pop(ctx);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('บันทึกปุ่ม $title สำเร็จ'),
+                                backgroundColor: Colors.green,
+                              ),
+                            );
+                          }
+                        }
+                      : null,
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF007AFF),
+                      foregroundColor: Colors.white),
+                  child: const Text("บันทึก"),
+                ),
+              ],
             );
           },
         );
       },
     );
+
+    // ปิดโหมดจับปุ่ม + ล้าง handler
+    try {
+      await _uhfChannel.invokeMethod('stopKeyCapture');
+    } catch (_) {}
+    _keyCaptureChannel.setMethodCallHandler(null);
+    detectedKey.dispose();
   }
 
   Future<void> _checkOrgSelectionPermission() async {
@@ -264,7 +297,7 @@ class _ProfilePageState extends State<ProfilePage> {
             
             Navigator.pushAndRemoveUntil(
               context,
-              MaterialPageRoute(builder: (context) => const HomePage()),
+              MaterialPageRoute(builder: (context) => const LoginPage()),
               (route) => false,
             );
           }

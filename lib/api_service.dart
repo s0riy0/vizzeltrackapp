@@ -4,7 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import 'main.dart';
-import 'checking_full_system.dart';
+import 'pages/checking.dart';
 
 class ApiService {
   static String baseUrl = 'https://api-dev.vizzeltrack.com';

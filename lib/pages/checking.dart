@@ -3,14 +3,14 @@ import 'package:flutter/services.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:async';
-import 'api_service.dart';
+import '../api_service.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'main.dart';
-import 'register_page.dart'; // สำหรับเรียกใช้ CameraScannerScreen และ CustomCameraScreen
+import '../main.dart';
+import 'register.dart'; // สำหรับเรียกใช้ CameraScannerScreen และ CustomCameraScreen
 
 class CheckJob {
   final String id;
@@ -640,10 +640,7 @@ class _CheckingScanScreenState extends State<CheckingScanScreen>
     }
 
     bool isRfidTrigger =
-        (_rfidKeyId != null && event.logicalKey.keyId == _rfidKeyId) ||
-            event.logicalKey.keyLabel == "Scan" ||
-            event.logicalKey.keyId == 49 ||
-            event.logicalKey.keyId == 135;
+        (_rfidKeyId != null && event.logicalKey.keyId == _rfidKeyId);
 
     bool isBarcodeTrigger =
         (_barcodeKeyId != null && event.logicalKey.keyId == _barcodeKeyId);
